@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 render.py (Skill 2: video-recreator) - deterministic Playwright -> ffmpeg renderer with
-true RGBA alpha compositing (zero green-screen colorkey).
+true RGBA alpha compositing (zero green-screen colorkey) and ffmpeg 4.3+ audio mix compatibility.
 
   python scripts/render.py PROJECT_DIR -o out.mp4                          # standalone opaque MP4
   python scripts/render.py PROJECT_DIR --composite base.mp4 -o final.mp4   # RECOMMENDED overlay composite (mixes base audio)
@@ -29,6 +29,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+_AMIX_HAS_NORMALIZE = None
+
 
 def die(msg: str, code: int = 1):
     print("ERROR: " + msg, file=sys.stderr)
@@ -37,6 +39,14 @@ def die(msg: str, code: int = 1):
 
 def sh(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, errors="replace", **kw)
+
+
+def amix_supports_normalize() -> bool:
+    global _AMIX_HAS_NORMALIZE
+    if _AMIX_HAS_NORMALIZE is None:
+        r = sh(["ffmpeg", "-hide_banner", "-h", "filter=amix"])
+        _AMIX_HAS_NORMALIZE = r.returncode == 0 and bool(re.search(r"^\s+normalize\b", r.stdout, re.MULTILINE))
+    return _AMIX_HAS_NORMALIZE
 
 
 def probe_media(path: Path) -> dict:
@@ -187,7 +197,6 @@ def render_frames_alpha(pg: Page, out: Path, f0: int, f1: int, fps: int, alpha_f
         return
 
     if alpha_fmt == "mov":
-        # ProRes 4444 with explicit 16-bit alpha and preserved 100% opaque values in yuva444p10le
         cmd = [
             "ffmpeg", "-v", "error", "-y", "-f", "image2pipe", "-framerate", str(fps),
             "-c:v", "png", "-i", "-",
@@ -264,7 +273,6 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
             continue
         at_abs = float(c.get("at", 0.0))
         rel_at = at_abs - r0
-        # Skip short non-looping cues that ended before r0 or start after r0 + duration
         if rel_at >= duration - 1e-3:
             continue
         path = None
@@ -281,12 +289,12 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
         if path is None:
             print(f"  warning: audio file not found for cue {c} - skipped", file=sys.stderr)
             continue
-        idx = len(inputs)
         loop = bool(c.get("loop", kind == "music"))
         if not loop and rel_at < 0:
             c_dur = probe_media(Path(path))["duration_s"]
             if c_dur > 0 and (rel_at + c_dur) <= 1e-3:
                 continue
+        idx = len(inputs)
         inputs.append((str(path), loop))
         buses[kind].append((idx, dict(c, _rel_at=rel_at)))
 
@@ -298,14 +306,17 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
     for path, loop in inputs:
         cmd += (["-stream_loop", "-1"] if loop else []) + ["-i", path]
 
+    has_norm = amix_supports_normalize()
     fc = []
 
     def chain(idx: int, c: dict, kind: str) -> str:
-        f = [f"[{idx}:a]aformat=sample_rates=48000:channel_layouts=stereo"]
+        f = [f"[{idx}:a]aformat=sample_fmts=flt|fltp:sample_rates=48000:channel_layouts=stereo"]
         if kind == "base":
             b0, bdur = c["_base_trim"]
             f.append(f"atrim=start={max(0.0, b0):.3f}:duration={max(0.05, bdur):.3f},asetpts=PTS-STARTPTS")
             f.append(f"volume={float(c.get('gain', 0.0))}dB")
+            if not has_norm:
+                f.append(f"apad=whole_dur={duration:.3f},atrim=0:{duration:.3f}")
             return ",".join(f)
 
         rel_at = float(c["_rel_at"])
@@ -322,6 +333,8 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
                 total_len = max(0.1, r0 + duration - start_abs)
             if clip_offset >= total_len:
                 f.append("volume=0")
+                if not has_norm:
+                    f.append(f"apad=whole_dur={duration:.3f},atrim=0:{duration:.3f}")
                 return ",".join(f)
             f.append(f"atrim=start={clip_offset:.3f}:end={total_len:.3f},asetpts=PTS-STARTPTS")
             seg_len = total_len - clip_offset
@@ -336,6 +349,8 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
             if clip_offset > 0 or trim_end is not None:
                 if trim_end is not None and clip_offset >= trim_end:
                     f.append("volume=0")
+                    if not has_norm:
+                        f.append(f"apad=whole_dur={duration:.3f},atrim=0:{duration:.3f}")
                     return ",".join(f)
                 t_clause = f"start={clip_offset:.3f}" + (f":end={trim_end:.3f}" if trim_end is not None else "")
                 f.append(f"atrim={t_clause},asetpts=PTS-STARTPTS")
@@ -343,7 +358,20 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
         f.append(f"volume={float(c.get('gain', 0.0))}dB")
         if delay_ms > 0:
             f.append(f"adelay={delay_ms}|{delay_ms}")
+        # On ffmpeg <= 4.3 (no amix normalize=0), pad every input to exact duration so amix divisor stays constant
+        if not has_norm:
+            f.append(f"apad=whole_dur={duration:.3f},atrim=0:{duration:.3f}")
         return ",".join(f)
+
+    def mix_streams(stream_labels: list, out_label: str, finalize: bool = False) -> str:
+        n_in = len(stream_labels)
+        tail = f",atrim=0:{duration:.3f},apad=whole_dur={duration:.3f}" if finalize else ""
+        if n_in == 1:
+            return f"[{stream_labels[0]}]anull{tail}[{out_label}]"
+        prefix = "".join(f"[{o}]" for o in stream_labels)
+        if has_norm:
+            return f"{prefix}amix=inputs={n_in}:normalize=0:dropout_transition=0{tail}[{out_label}]"
+        return f"{prefix}amix=inputs={n_in}:dropout_transition=0,volume={n_in}{tail}[{out_label}]"
 
     labels = {}
     for kind in ("base", "sfx", "voice", "music"):
@@ -356,17 +384,18 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
             if len(outs) == 1:
                 labels[kind] = outs[0]
             else:
-                fc.append("".join(f"[{o}]" for o in outs) + f"amix=inputs={len(outs)}:normalize=0:dropout_transition=0[{kind}bus]")
+                fc.append(mix_streams(outs, f"{kind}bus"))
                 labels[kind] = f"{kind}bus"
 
     mix_in = []
-    # Duck music under voice OR base-video speech if requested
     key_bus = "voice" if "voice" in labels else ("base" if "base" in labels else None)
     need_duck = key_bus is not None and "music" in labels and any(c.get("duck", True) for _, c in buses["music"])
     if need_duck:
         ratio = max(2.0, min(20.0, duck_db / 1.4))
         fc.append(f"[{labels[key_bus]}]asplit=2[key_mix][key_sc]")
-        fc.append(f"[{labels['music']}][key_sc]sidechaincompress=threshold=0.03:ratio={ratio:.1f}:attack=15:release=350:makeup=1[music_d]")
+        fc.append(f"[{labels['music']}]aformat=sample_fmts=flt:sample_rates=48000:channel_layouts=stereo[music_sc]")
+        fc.append("[key_sc]aformat=sample_fmts=flt:sample_rates=48000:channel_layouts=stereo[key_sc_fmt]")
+        fc.append(f"[music_sc][key_sc_fmt]sidechaincompress=threshold=0.03:ratio={ratio:.1f}:attack=15:release=350:makeup=1[music_d]")
         mix_in += ["music_d", "key_mix"]
         for k in ("base", "voice"):
             if k in labels and k != key_bus:
@@ -376,7 +405,7 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
     if "sfx" in labels:
         mix_in.append(labels["sfx"])
 
-    fc.append("".join(f"[{m}]" for m in mix_in) + f"amix=inputs={len(mix_in)}:normalize=0:dropout_transition=0,atrim=0:{duration:.3f},apad=whole_dur={duration:.3f}[mix]")
+    fc.append(mix_streams(mix_in, "mix", finalize=True))
     cmd += ["-filter_complex", ";".join(fc), "-map", "[mix]", "-ar", "48000", "-ac", "2", str(out_wav)]
     r = sh(cmd)
     shutil.rmtree(tmp, ignore_errors=True)
@@ -502,7 +531,6 @@ def cmd_render(pg: Page, a, project_dir: Path) -> int:
     if f1 <= f0:
         die("empty frame range")
 
-    # Determine mode: composite | alpha | opaque
     base_video = Path(a.composite).resolve() if a.composite else None
     base_info = None
     if base_video:
