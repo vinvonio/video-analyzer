@@ -159,7 +159,7 @@ def render_frames_composite(pg: Page, base_video: Path, out: Path, f0: int, f1: 
     """Single-pass RGBA overlay composite over BASE_VIDEO (zero green screen, crisp antialiased edges)."""
     w, h = pg.vw, pg.vh
     fc = (
-        f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,format=rgba[bg];"
+        f"[0:v]fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,format=rgba[bg];"
         f"[1:v]format=rgba[fg];"
         f"[bg][fg]overlay=0:0:shortest=1:format=auto,"
         f"scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p[vout]"
@@ -283,6 +283,10 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
             continue
         idx = len(inputs)
         loop = bool(c.get("loop", kind == "music"))
+        if not loop and rel_at < 0:
+            c_dur = probe_media(Path(path))["duration_s"]
+            if c_dur > 0 and (rel_at + c_dur) <= 1e-3:
+                continue
         inputs.append((str(path), loop))
         buses[kind].append((idx, dict(c, _rel_at=rel_at)))
 
