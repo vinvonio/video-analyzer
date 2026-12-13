@@ -41,6 +41,10 @@ def sh(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, errors="replace", **kw)
 
 
+def _num(val, default: float) -> float:
+    return float(default if val is None else val)
+
+
 def amix_supports_normalize() -> bool:
     global _AMIX_HAS_NORMALIZE
     if _AMIX_HAS_NORMALIZE is None:
@@ -233,7 +237,7 @@ def _stream_frames(pg: Page, cmd: list, f0: int, f1: int, fps: int, fmt: str, la
                 rem = el / (i + 1) * (n - i - 1)
                 print(f"  {label}frame {i + 1}/{n}  {el:.0f}s elapsed, ~{rem:.0f}s left", file=sys.stderr, flush=True)
         ff.stdin.close()
-    except BrokenPipeError:
+    except (BrokenPipeError, OSError):
         pass
     err = ff.stderr.read().decode(errors="replace")
     ff.wait()
@@ -271,7 +275,7 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
         src = c.get("src") or c.get("name")
         if not src:
             continue
-        at_abs = float(c.get("at", 0.0))
+        at_abs = _num(c.get("at"), 0.0)
         rel_at = at_abs - r0
         if rel_at >= duration - 1e-3:
             continue
@@ -289,7 +293,7 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
         if path is None:
             print(f"  warning: audio file not found for cue {c} - skipped", file=sys.stderr)
             continue
-        loop = bool(c.get("loop", kind == "music"))
+        loop = bool(kind == "music" if c.get("loop") is None else c.get("loop"))
         if not loop and rel_at < 0:
             c_dur = probe_media(Path(path))["duration_s"]
             if c_dur > 0 and (rel_at + c_dur) <= 1e-3:
@@ -314,7 +318,7 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
         if kind == "base":
             b0, bdur = c["_base_trim"]
             f.append(f"atrim=start={max(0.0, b0):.3f}:duration={max(0.05, bdur):.3f},asetpts=PTS-STARTPTS")
-            f.append(f"volume={float(c.get('gain', 0.0))}dB")
+            f.append(f"volume={_num(c.get('gain'), 0.0)}dB")
             if not has_norm:
                 f.append(f"apad=whole_dur={duration:.3f},atrim=0:{duration:.3f}")
             return ",".join(f)
@@ -324,7 +328,7 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
         delay_ms = max(0, int(round(max(0.0, rel_at) * 1000.0)))
 
         if kind == "music":
-            start_abs = float(c.get("at", 0.0))
+            start_abs = _num(c.get("at"), 0.0)
             if c.get("dur") is not None:
                 total_len = float(c["dur"])
             elif c.get("end") is not None:
@@ -338,8 +342,8 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
                 return ",".join(f)
             f.append(f"atrim=start={clip_offset:.3f}:end={total_len:.3f},asetpts=PTS-STARTPTS")
             seg_len = total_len - clip_offset
-            fi = float(c.get("fadeIn", 1.0)) if clip_offset == 0 else 0.0
-            fo = float(c.get("fadeOut", 1.5))
+            fi = _num(c.get("fadeIn"), 1.0) if clip_offset == 0 else 0.0
+            fo = _num(c.get("fadeOut"), 1.5)
             if fi > 0:
                 f.append(f"afade=t=in:st=0:d={min(fi, seg_len):.3f}")
             if fo > 0:
@@ -355,7 +359,7 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
                 t_clause = f"start={clip_offset:.3f}" + (f":end={trim_end:.3f}" if trim_end is not None else "")
                 f.append(f"atrim={t_clause},asetpts=PTS-STARTPTS")
 
-        f.append(f"volume={float(c.get('gain', 0.0))}dB")
+        f.append(f"volume={_num(c.get('gain'), 0.0)}dB")
         if delay_ms > 0:
             f.append(f"adelay={delay_ms}|{delay_ms}")
         # On ffmpeg <= 4.3 (no amix normalize=0), pad every input to exact duration so amix divisor stays constant
@@ -389,7 +393,7 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
 
     mix_in = []
     key_bus = "voice" if "voice" in labels else ("base" if "base" in labels else None)
-    need_duck = key_bus is not None and "music" in labels and any(c.get("duck", True) for _, c in buses["music"])
+    need_duck = key_bus is not None and "music" in labels and any(True if c.get("duck") is None else bool(c.get("duck")) for _, c in buses["music"])
     if need_duck:
         ratio = max(2.0, min(20.0, duck_db / 1.4))
         fc.append(f"[{labels[key_bus]}]asplit=2[key_mix][key_sc]")
@@ -423,6 +427,14 @@ def build_audio(cues: list, project: Path, r0: float, duration: float, out_wav: 
                 os.replace(tmp2, out_wav)
                 print(f"  audio gain-matched: {cur:.1f} -> ~{lufs:.1f} LUFS", file=sys.stderr)
     return True
+
+
+def make_silent_wav(dur_seg: float, out_wav: Path) -> bool:
+    r = sh(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", f"{dur_seg:.3f}", str(out_wav)])
+    if r.returncode:
+        print("  warning: failed to generate silent audio track: " + r.stderr[-250:], file=sys.stderr)
+        return False
+    return out_wav.exists()
 
 
 def mux(video: Path, audio, out: Path, container: str = "mp4"):
@@ -493,6 +505,8 @@ def cmd_stills(pg: Page, a) -> int:
         p = outdir / f"still_{t:07.2f}.png"
         p.write_bytes(pg.shot("png"))
         files.append((p, t))
+    if not files:
+        die("no valid timestamps in --stills")
     print("\n".join(str(p) for p, _ in files))
     try:
         from PIL import Image, ImageDraw
@@ -518,6 +532,13 @@ def cmd_stills(pg: Page, a) -> int:
     return 0
 
 
+def resolve_composite_path(raw_path: str, project_dir: Path) -> Path:
+    cand = Path(raw_path)
+    if not cand.exists() and not cand.is_absolute() and (project_dir / cand).exists():
+        cand = project_dir / cand
+    return cand.resolve()
+
+
 def cmd_render(pg: Page, a, project_dir: Path) -> int:
     meta = pg.meta
     fps = a.fps or (15 if a.preview else min(int(round(meta["fps"])), 60))
@@ -531,7 +552,7 @@ def cmd_render(pg: Page, a, project_dir: Path) -> int:
     if f1 <= f0:
         die("empty frame range")
 
-    base_video = Path(a.composite).resolve() if a.composite else None
+    base_video = resolve_composite_path(a.composite, project_dir) if a.composite else None
     base_info = None
     if base_video:
         if not base_video.exists():
@@ -594,7 +615,8 @@ def cmd_render(pg: Page, a, project_dir: Path) -> int:
                 audio_wav = None
         elif a.silent_track:
             audio_wav = work / "silence.wav"
-            sh(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", f"{dur_seg:.3f}", str(audio_wav)])
+            if not make_silent_wav(dur_seg, audio_wav):
+                audio_wav = None
 
         mux(vid, audio_wav, out, container=container)
         print(f"Done in {time.time() - t0:.0f}s -> {out}  ({out.stat().st_size / 1e6:.1f} MB)")
@@ -615,13 +637,19 @@ def run_parallel(a, project: Path, project_dir: Path, scale: float, size) -> int
     r1 = min(r1, dur)
     dur_seg = r1 - r0
     f0, f1 = int(round(r0 * fps)), int(round(r1 * fps))
-    n = a.workers
+    if f1 <= f0:
+        die("empty frame range")
+    n = min(a.workers, f1 - f0)
     edges = [f0 + round(i * (f1 - f0) / n) for i in range(n + 1)]
     work = Path(tempfile.mkdtemp(prefix="render_par_"))
     try:
         procs = []
+        seg_files = []
         for i in range(n):
+            if edges[i] >= edges[i + 1]:
+                continue
             seg = work / f"seg{i:02d}.mp4"
+            seg_files.append(seg)
             cmd = [
                 sys.executable, str(Path(__file__).resolve()), str(project),
                 "--fps", str(fps), "-o", str(seg), "--_chunk", f"{edges[i]}:{edges[i + 1]}",
@@ -639,8 +667,8 @@ def run_parallel(a, project: Path, project_dir: Path, scale: float, size) -> int
             die("a parallel render worker failed")
         lst = work / "list.txt"
         lines = []
-        for i in range(n):
-            safe_p = str((work / f"seg{i:02d}.mp4").resolve()).replace("'", "'\\''")
+        for seg in seg_files:
+            safe_p = str(seg.resolve()).replace("'", "'\\''")
             lines.append(f"file '{safe_p}'\n")
         lst.write_text("".join(lines), encoding="utf-8")
         vid = work / "video.mp4"
@@ -651,6 +679,10 @@ def run_parallel(a, project: Path, project_dir: Path, scale: float, size) -> int
         if not a.no_audio and audio:
             audio_wav = work / "mix.wav"
             if not build_audio(audio, project_dir, r0, dur_seg, audio_wav, a.lufs, a.duck_db):
+                audio_wav = None
+        elif a.silent_track:
+            audio_wav = work / "silence.wav"
+            if not make_silent_wav(dur_seg, audio_wav):
                 audio_wav = None
         out = Path(a.out or ("preview.mp4" if a.preview else "out.mp4")).resolve()
         out.parent.mkdir(parents=True, exist_ok=True)

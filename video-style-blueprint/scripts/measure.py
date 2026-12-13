@@ -262,6 +262,7 @@ def cmd_camera(a):
     t_end = min(dur, a.max_seconds)
     fr, w, h = decode_frames(a.video, 0.0, t_end, a.fps, a.width)
     n = len(fr)
+    cx, cy = w * 0.5, h * 0.5
     steps = []
     for i in range(1, n):
         A, B = fr[i - 1], fr[i]
@@ -275,7 +276,8 @@ def cmd_camera(a):
                     if good.sum() >= 12:
                         M, inl = cv2.estimateAffinePartial2D(p0[good], p1[good], method=cv2.RANSAC, ransacReprojThreshold=1.5)
                         if M is not None:
-                            tx, ty = M[0, 2] / w, M[1, 2] / h
+                            tx = (M[0, 0] * cx + M[0, 1] * cy + M[0, 2] - cx) / w
+                            ty = (M[1, 0] * cx + M[1, 1] * cy + M[1, 2] - cy) / h
                             ls = math.log(max(math.hypot(M[0, 0], M[1, 0]), 1e-6))
                             ir = float(inl.mean())
                             rec.update(tx=tx, ty=ty, ls=ls, inl=ir,
@@ -319,8 +321,10 @@ def cmd_camera(a):
             m = segs[-1]
             m["t1"] = r["t1"]
             for k_ in ("pan", "tilt", "zoom"):
-                m[k_] = m.get(k_, 0.0) + r.get(k_, 0.0)
-            m["jit"] = max(m.get("jit", 0.0), r.get("jit", 0.0))
+                if k_ in r or k_ in m:
+                    m[k_] = m.get(k_, 0.0) + r.get(k_, 0.0)
+            if "jit" in r or "jit" in m:
+                m["jit"] = max(m.get("jit", 0.0), r.get("jit", 0.0))
             m["n"] += 1
         else:
             segs.append(dict(r, n=1))
@@ -470,7 +474,15 @@ def _universal_curve_obj(name: str, dur_s: float) -> dict:
         wn = Ts / max(dur_s, 0.08)
         stiffness = round(wn * wn, 1)
         damping = round(2.0 * zeta * wn, 2)
-        approx_y1 = round(min(2.2, 1.0 + os_f * 4.2), 2)
+        lo, hi = 1.0, 2.5
+        for _ in range(40):
+            mid = 0.5 * (lo + hi)
+            os_mid = (4.0 * (mid - 1.0) ** 3) / ((3.0 * mid - 2.0) ** 2)
+            if os_mid < os_f:
+                lo = mid
+            else:
+                hi = mid
+        approx_y1 = round(0.5 * (lo + hi), 2)
         return {
             "type": "spring",
             "stiffness": stiffness,
@@ -640,7 +652,7 @@ def cmd_ease(a):
         "fade" if "fade" in curves else next(iter(curves)),
     )
     print(f"{len(fr)} frames at {fps:g} fps from {a.start}s ({1000 / fps:.0f} ms/frame).\n")
-    report = {"selected_mode": pref, "fps": fps, "start_window_s": float(a.start), "modes": {}}
+    report = {"selected_mode": pref, "status": "fallback_required", "recommended_tag": "O", "fps": fps, "start_window_s": float(a.start), "modes": {}}
 
     for mode in [pref] + [m for m in curves if m != pref]:
         p = curves[mode][0]

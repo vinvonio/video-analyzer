@@ -16,6 +16,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -32,6 +33,10 @@ def die(msg: str):
 
 def sh(cmd):
     return subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+
+
+def _num(val, default: float) -> float:
+    return float(default if val is None else val)
 
 
 def frac(s: str) -> float:
@@ -68,8 +73,8 @@ def probe_video(video: Path) -> dict:
     rot = 0
     for sd in v.get("side_data_list", []):
         if "rotation" in sd:
-            rot = int(sd["rotation"])
-    rot = abs(rot or int(v.get("tags", {}).get("rotate", 0))) % 360
+            rot = int(round(float(sd["rotation"])))
+    rot = abs(rot or int(round(float(v.get("tags", {}).get("rotate") or 0)))) % 360
     if rot in (90, 270):
         w, h = h, w
     fmt = j.get("format", {})
@@ -194,9 +199,14 @@ def measure_motion(video: Path, dur: float) -> dict:
 def measure_loudness(video: Path) -> dict:
     r = sh(["ffmpeg", "-hide_banner", "-nostats", "-i", str(video), "-vn", "-af", "ebur128=peak=true", "-f", "null", "-"])
     tail = r.stderr.split("Summary:")[-1] if "Summary:" in r.stderr else ""
-    g = lambda pat: (float(re.search(pat, tail).group(1)) if re.search(pat, tail) else None)
+    def g(pat):
+        m = re.search(pat, tail)
+        return float(m.group(1)) if m else None
+    lufs = g(r"I:\s+(-?[\d.]+) LUFS")
+    if lufs is None and re.search(r"I:\s+-inf\s+LUFS", tail, re.I):
+        lufs = -70.0
     return {
-        "integrated_lufs": g(r"I:\s+(-?[\d.]+) LUFS"),
+        "integrated_lufs": lufs,
         "loudness_range_lu": g(r"LRA:\s+(-?[\d.]+) LU"),
     }
 
@@ -209,15 +219,31 @@ def measure_wpm_from_subs(sub_path: Path) -> float:
         m = re.search(r"((?:\d+:)?\d+:\d+[,.]\d+)\s*-->\s*((?:\d+:)?\d+:\d+[,.]\d+)", block)
         if not m:
             continue
-        body = " ".join(re.sub(r"<[^>]+>", "", l).strip() for l in block[m.end():].split("\n") if l.strip())
+        rest = block[m.end():]
+        cue_body = rest.split("\n", 1)[1] if "\n" in rest else ""
+        body = " ".join(re.sub(r"<[^>]+>", "", l).strip() for l in cue_body.split("\n") if l.strip())
         if body:
             words += len(body.split())
             speaking += max(0.0, ts(m.group(2)) - ts(m.group(1)))
     return round(words * 60.0 / speaking) if words and speaking > 0 else None
 
 
+def _parse_hex(h: str):
+    if not isinstance(h, str):
+        return None
+    s = h.strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(ch * 2 for ch in s)
+    if len(s) != 6 or not re.fullmatch(r"[0-9a-fA-F]{6}", s):
+        return None
+    return [int(s[i:i + 2], 16) for i in (0, 2, 4)]
+
+
 def rgb2lab(hexs: list):
-    c = np.array([[int(h[i:i + 2], 16) for i in (1, 3, 5)] for h in hexs], float) / 255.0
+    rgb = [_parse_hex(h) for h in hexs]
+    if any(v is None for v in rgb):
+        raise ValueError(f"invalid hex color in {hexs}")
+    c = np.array(rgb, float) / 255.0
     c = np.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
     M = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]])
     xyz = (c @ M.T) / np.array([0.95047, 1.0, 1.08883])
@@ -259,7 +285,11 @@ def main() -> int:
     def grade(name, ref, got, warn, fail, fix, mode="abs", unit=""):
         if ref is None or got is None:
             return
-        dev = abs((got / ref) - 1.0) if (mode == "ratio" and ref) else abs(got - ref)
+        if mode == "ratio":
+            denom = abs(ref) if abs(ref) > 1e-9 else 1e-3
+            dev = 0.0 if abs(got - ref) <= 1e-9 else abs(got - ref) / denom
+        else:
+            dev = abs(got - ref)
         st = "PASS" if dev <= warn * tol else "WARN" if dev <= fail * tol else "FAIL"
         add(name, st, f"{ref}{unit}", f"{got}{unit}", fix if st != "PASS" else "")
 
@@ -268,15 +298,15 @@ def main() -> int:
         st = "PASS" if T["aspect"] == info["aspect"] else "FAIL"
         add("aspect ratio", st, T["aspect"], info["aspect"], "" if st == "PASS" else "match STYLE.canvas width/height aspect")
     if T.get("fps") is not None:
-        fps_tol = float(T.get("fps_tolerance", 1.0)) * tol
+        fps_tol = _num(T.get("fps_tolerance"), 1.0) * tol
         st = "PASS" if abs(T["fps"] - info["fps"]) <= fps_tol else "WARN"
         add("frame rate", st, T["fps"], info["fps"], "" if st == "PASS" else "match STYLE.canvas.fps / render.py --fps")
 
     # 2. Shot pacing (only probe if active)
     if T.get("avg_shot_s") is not None or T.get("cuts_per_min") is not None:
         shots = measure_shots(vid, info["duration_s"], thr=a.scene_threshold)
-        pw = float(T.get("pacing_ratio_warn", 0.25))
-        pf = float(T.get("pacing_ratio_fail", 0.50))
+        pw = _num(T.get("pacing_ratio_warn"), 0.25)
+        pf = _num(T.get("pacing_ratio_fail"), 0.50)
         if T.get("avg_shot_s") is not None:
             grade("average shot length", T["avg_shot_s"], shots["avg_shot_s"], pw, pf,
                   "adjust scene durations to match target pacing", mode="ratio", unit="s")
@@ -290,27 +320,31 @@ def main() -> int:
         col = measure_color_stats(vid, info["duration_s"], info["width"], info["height"])
         if T.get("mean_brightness") is not None:
             grade("brightness", T["mean_brightness"], col.get("mean_brightness"),
-                  float(T.get("brightness_abs_warn", 0.07)), float(T.get("brightness_abs_fail", 0.15)),
+                  _num(T.get("brightness_abs_warn"), 0.07), _num(T.get("brightness_abs_fail"), 0.15),
                   "adjust palette.bg or large surface luminance", mode="abs")
         if T.get("mean_saturation") is not None:
             grade("saturation", T["mean_saturation"], col.get("mean_saturation"),
-                  float(T.get("saturation_abs_warn", 0.08)), float(T.get("saturation_abs_fail", 0.16)),
+                  _num(T.get("saturation_abs_warn"), 0.08), _num(T.get("saturation_abs_fail"), 0.16),
                   "tune accent/surface saturation toward blueprint roles", mode="abs")
         ref_dom = T.get("dominant_colors")
         got_dom = col.get("dominant_colors")
         if ref_dom and got_dom and np is not None:
-            ra, rb = ref_dom[:5], got_dom[:5]
-            la, lb = rgb2lab([c["hex"] for c in ra]), rgb2lab([c["hex"] for c in rb])
-            wa = np.array([c["share_pct"] for c in ra], float); wa /= wa.sum() or 1.0
-            wb = np.array([c["share_pct"] for c in rb], float); wb /= wb.sum() or 1.0
-            D = np.linalg.norm(la[:, None, :] - lb[None, :, :], axis=2)
-            de = float(0.5 * (np.sum(wa * D.min(axis=1)) + np.sum(wb * D.min(axis=0))))
-            dw, df = float(T.get("palette_de_warn", 10.0)), float(T.get("palette_de_fail", 20.0))
-            st = "PASS" if de <= dw * tol else "WARN" if de <= df * tol else "FAIL"
-            add("palette distance (weighted dE)", st, f"<= {dw}", f"{de:.1f}", "" if st == "PASS" else "align STYLE.theme.palette hexes with blueprint")
-        if T.get("background_hex") is not None and col.get("edge_background_hex") and np is not None:
+            ra = [c for c in ref_dom[:5] if isinstance(c, dict) and _parse_hex(c.get("hex"))]
+            rb = [c for c in got_dom[:5] if isinstance(c, dict) and _parse_hex(c.get("hex"))]
+            if ra and rb:
+                la, lb = rgb2lab([c["hex"] for c in ra]), rgb2lab([c["hex"] for c in rb])
+                wa = np.array([float(c.get("share_pct") or 0.0) for c in ra], float)
+                wb = np.array([float(c.get("share_pct") or 0.0) for c in rb], float)
+                wa = (wa / wa.sum()) if wa.sum() > 0 else np.full(len(ra), 1.0 / len(ra))
+                wb = (wb / wb.sum()) if wb.sum() > 0 else np.full(len(rb), 1.0 / len(rb))
+                D = np.linalg.norm(la[:, None, :] - lb[None, :, :], axis=2)
+                de = float(0.5 * (np.sum(wa * D.min(axis=1)) + np.sum(wb * D.min(axis=0))))
+                dw, df = _num(T.get("palette_de_warn"), 10.0), _num(T.get("palette_de_fail"), 20.0)
+                st = "PASS" if de <= dw * tol else "WARN" if de <= df * tol else "FAIL"
+                add("palette distance (weighted dE)", st, f"<= {dw}", f"{de:.1f}", "" if st == "PASS" else "align STYLE.theme.palette hexes with blueprint")
+        if T.get("background_hex") is not None and _parse_hex(T["background_hex"]) and col.get("edge_background_hex") and np is not None:
             de_bg = float(np.linalg.norm(rgb2lab([T["background_hex"]]) - rgb2lab([col["edge_background_hex"]])))
-            bw, bf = float(T.get("background_de_warn", 6.0)), float(T.get("background_de_fail", 12.0))
+            bw, bf = _num(T.get("background_de_warn"), 6.0), _num(T.get("background_de_fail"), 12.0)
             st = "PASS" if de_bg <= bw * tol else "WARN" if de_bg <= bf * tol else "FAIL"
             add("background hex dE", st, T["background_hex"], f"{col['edge_background_hex']} (dE {de_bg:.1f})",
                 "" if st == "PASS" else "set STYLE.theme.palette.bg to target background_hex")
@@ -333,19 +367,46 @@ def main() -> int:
         else:
             loud = measure_loudness(vid)
             if T.get("integrated_lufs") is not None:
-                grade("integrated loudness", T["integrated_lufs"], loud.get("integrated_lufs"),
-                      float(T.get("lufs_abs_warn", 2.5)), float(T.get("lufs_abs_fail", 5.0)),
-                      f"render with --lufs {T['integrated_lufs']}", mode="abs", unit=" LUFS")
+                if loud.get("integrated_lufs") is None:
+                    add("integrated loudness", "FAIL", f"{T['integrated_lufs']} LUFS", "unmeasurable",
+                        "check audio stream integrity")
+                else:
+                    grade("integrated loudness", T["integrated_lufs"], loud["integrated_lufs"],
+                          _num(T.get("lufs_abs_warn"), 2.5), _num(T.get("lufs_abs_fail"), 5.0),
+                          f"render with --lufs {T['integrated_lufs']}", mode="abs", unit=" LUFS")
             if T.get("loudness_range_lu") is not None:
                 grade("loudness range", T["loudness_range_lu"], loud.get("loudness_range_lu"),
                       5.0, 10.0, "adjust music gain / ducking depth", mode="abs", unit=" LU")
 
     # 6. Speech WPM (active only if target non-null)
     if T.get("wpm_while_speaking") is not None:
-        if a.subs and Path(a.subs).exists():
-            wpm = measure_wpm_from_subs(Path(a.subs))
-            grade("speech pace (WPM)", T["wpm_while_speaking"], wpm, 0.15, 0.30,
-                  "re-time narration script / voice pacing", mode="ratio")
+        if a.subs:
+            sub_p = Path(a.subs)
+            if sub_p.exists():
+                wpm = measure_wpm_from_subs(sub_p)
+                if wpm is not None:
+                    grade("speech pace (WPM)", T["wpm_while_speaking"], wpm, 0.15, 0.30,
+                          "re-time narration script / voice pacing", mode="ratio")
+                else:
+                    add("speech pace (WPM)", "SKIP", str(T["wpm_while_speaking"]), "empty subs",
+                        f"no subtitle cues found in {sub_p}")
+            else:
+                add("speech pace (WPM)", "WARN", str(T["wpm_while_speaking"]), "missing --subs file",
+                    f"subtitle file not found: {sub_p}")
+        elif info["has_subs"]:
+            tmp_dir = Path(tempfile.mkdtemp(prefix="verify_subs_"))
+            try:
+                srt = tmp_dir / "embedded.srt"
+                sh(["ffmpeg", "-v", "error", "-y", "-i", str(vid), "-map", "0:s:0", str(srt)])
+                wpm = measure_wpm_from_subs(srt) if srt.exists() else None
+                if wpm is not None:
+                    grade("speech pace (WPM)", T["wpm_while_speaking"], wpm, 0.15, 0.30,
+                          "re-time narration script / voice pacing", mode="ratio")
+                else:
+                    add("speech pace (WPM)", "SKIP", str(T["wpm_while_speaking"]), "empty embedded subs",
+                        "pass --subs <file.srt> to verify narration WPM")
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
         else:
             add("speech pace (WPM)", "SKIP", str(T["wpm_while_speaking"]), "no --subs",
                 "pass --subs <file.srt> to verify narration WPM")

@@ -12,6 +12,13 @@
     }
     return fallback;
   };
+  const themePreset = (S, names, fallback) => {
+    const m = (S.theme && S.theme.motion) || {};
+    for (const k of names) {
+      if (m[k]) return k;
+    }
+    return fallback;
+  };
 
   /** Big title (+ optional subtitle and accent underline). o: {x,y,w,size,sub,at,align,color,underline,preset,gap} */
   R.title = (S, text, o = {}) => {
@@ -27,7 +34,7 @@
       x: wordsX, y, w, size: sz, weight: o.weight || 800,
       font: 'display', color: o.color || 'fg', align: al, name: 'title',
     });
-    S.stagger(t.words, o.preset || 'riseIn', { at: o.at || 0.1, gap: o.gap === undefined ? 0.07 : o.gap });
+    S.stagger(t.words, o.preset || themePreset(S, ['headline_enter', 'riseIn'], 'riseIn'), { at: o.at || 0.1, gap: o.gap === undefined ? 0.07 : o.gap });
     const out = { title: t };
     const lines = o.lines || 1;
     if (o.sub) {
@@ -63,12 +70,12 @@
       if (o.bullet !== 'none') {
         if (o.bullet === 'num') {
           const n = S.text(String(i + 1), { x, y, size: sz, weight: 800, color: 'accent', name: 'num' + i });
-          S.preset(n, 'pop', { at });
+          S.preset(n, themePreset(S, ['focal_pop', 'pop'], 'pop'), { at });
           lead = sz * 1.1;
           nodes.push(n);
         } else {
           const d = S.box({ x, y: y + sz * 0.35, w: sz * 0.45, h: sz * 0.45, bg: 'accent', radius: sz, name: 'dot' + i });
-          S.preset(d, 'pop', { at });
+          S.preset(d, themePreset(S, ['focal_pop', 'pop'], 'pop'), { at });
           lead = sz * 1.1;
           nodes.push(d);
         }
@@ -140,7 +147,7 @@
     if (o.dots !== false) {
       pts.forEach((p, i) => {
         const dot = S.box({ x: p[0], y: p[1], w: 22, h: 22, bg: 'accent', radius: 11, anchor: 'c', name: 'dot' + i });
-        S.preset(dot, 'pop', { at: (o.at || 0.3) + ((o.dur || 1.4) * i) / denom });
+        S.preset(dot, themePreset(S, ['focal_pop', 'pop'], 'pop'), { at: (o.at || 0.3) + ((o.dur || 1.4) * i) / denom });
       });
     }
     return { line, pts };
@@ -239,7 +246,7 @@
     S.anim(div, { revealY: [0, 1] }, { at, dur: 0.6, ease: 'cubic-bezier(0.65, 0, 0.35, 1)' });
     [[left, W * 0.25, 'accent2'], [right, W * 0.75, 'accent']].forEach(([col, cx, role], k) => {
       const h = S.text(col.title, { x: cx, y: H * 0.2, anchor: 'tc', align: 'center', size: sz * 1.4, weight: 800, font: 'display', color: role, name: 'cmp-head' + k });
-      S.preset(h, 'riseIn', { at: at + 0.2 + k * 0.15 });
+      S.preset(h, themePreset(S, ['headline_enter', 'riseIn'], 'riseIn'), { at: at + 0.2 + k * 0.15 });
       out.push(h);
       col.items.forEach((it, i) => {
         const t = S.text(it, { x: cx, y: H * 0.36 + i * sz * 2.1, anchor: 'tc', align: 'center', size: sz, name: `cmp${k}-${i}` });
@@ -262,7 +269,7 @@
     steps.forEach((s, i) => {
       const x = x0 + i * (bw + gapx);
       const b = S.box({ x, y, w: bw, h: bh, bg: i === n - 1 ? 'accent' : 'accent2', radius: 18, opacity: 1, name: 'step' + i });
-      S.preset(b, 'pop', { at: at + i * every });
+      S.preset(b, themePreset(S, ['focal_pop', 'pop'], 'pop'), { at: at + i * every });
       const t = S.text(s, { x: x + bw / 2, y: y + bh / 2, anchor: 'c', align: 'center', w: bw - 30, size: fs(S, 0.032), weight: 700, color: 'bg', name: 'steptxt' + i });
       S.preset(t, 'fadeIn', { at: at + i * every + 0.15 });
       out.push(b, t);

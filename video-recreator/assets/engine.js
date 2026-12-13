@@ -69,7 +69,7 @@
   }
 
   function springFromOvershoot(os) {
-    if (os <= 0.0005) return p => 1 - Math.pow(1 - p, 4);
+    if (os <= 0.0005) return p => 1 - Math.pow(1 - clamp(p), 4);
     const L = Math.log(os);
     const z = -L / Math.sqrt(Math.PI * Math.PI + L * L);
     const wd = Math.sqrt(1 - z * z);
@@ -119,8 +119,10 @@
 
   function makeBounce(bounces = 4, bounciness = 0.75) {
     const nB = Math.max(1, Math.round(bounces));
-    if (nB === 4 && Math.abs(bounciness - 0.75) < 0.02) {
+    const b = clamp(bounciness, 0, 1);
+    if (nB === 4 && Math.abs(b - 0.75) < 1e-6) {
       return p => {
+        p = clamp(p);
         const n = 7.5625, d = 2.75;
         if (p < 1 / d) return n * p * p;
         if (p < 2 / d) return n * (p -= 1.5 / d) * p + 0.75;
@@ -128,11 +130,11 @@
         return n * (p -= 2.625 / d) * p + 0.984375;
       };
     }
-    // Parameterized gravity bounce: initial drop + (nB - 1) decaying parabolic rebounds
-    const r = clamp(Math.sqrt(Math.max(0.05, Math.min(0.95, 1 - bounciness))), 0.15, 0.85);
+    // Monotone restitution mapping through (0 -> 0.15, 0.75 -> 0.50 [Penner], 1.0 -> 0.85)
+    const r = b <= 0.75 ? (0.15 + (0.35 / 0.75) * b) : (0.50 + 1.4 * (b - 0.75));
     const widths = [1];
     for (let i = 1; i < nB; i++) widths.push(2 * Math.pow(r, i));
-    const total = widths.reduce((a, b) => a + b, 0);
+    const total = widths.reduce((a, b_) => a + b_, 0);
     const segs = [];
     let cur = 0;
     for (let i = 0; i < nB; i++) {
@@ -209,7 +211,7 @@
         if (spec.stiffness != null && spec.damping != null) {
           return springFromPhysics(spec.stiffness, spec.damping, spec.mass || 1.0, spec.settling_s || null);
         }
-        return springFromOvershoot((spec.overshoot_pct || 10) / 100);
+        return springFromOvershoot((spec.overshoot_pct != null ? spec.overshoot_pct : 10) / 100);
       }
       if (t === 'steps') {
         return stepsEase(spec.count || 4, spec.jump_term || 'end');
@@ -485,7 +487,7 @@
       const custom = this.theme.motion && this.theme.motion[name];
       if (!DEFAULT_MOTION[name] && !custom) throw new Error('Unknown motion preset "' + name + '"');
       const M = Object.assign({}, DEFAULT_MOTION[name] || {}, custom || {}, o);
-      const a = { at: M.at || 0, delay: M.delay || 0, dur: M.dur, ease: M.ease || M.curve };
+      const a = { at: M.at || 0, delay: M.delay || 0, dur: M.dur, ease: o.ease || o.curve || M.ease || M.curve };
       const b = node.base;
       const dW = (M.dist || 0) * this.W, dH = (M.dist || 0) * this.H;
       switch (name) {
@@ -531,12 +533,12 @@
     }
     stagger(nodes, name, o = {}) {
       const custom = this.theme.motion && this.theme.motion[name];
-      const gap = o.gap !== undefined ? o.gap : (custom && custom.stagger ? custom.stagger : 0.07);
+      const gap = o.gap !== undefined ? o.gap : (custom && custom.stagger !== undefined ? custom.stagger : 0.07);
       nodes.forEach((n, i) => this.preset(n, name, Object.assign({}, o, { at: (o.at || 0) + i * gap })));
       return nodes;
     }
     on(fn) { this.video._frameHooks.push(t => { const l = t - this.t0; if (l >= -1e-9) fn(l, t); }); }
-    sfx(name, at, gain) { this.video.sfx(name, this.t0 + at, gain); }
+    sfx(name, at = 0, gain) { this.video.sfx(name, this.t0 + at, gain); }
 
     _make(kind, args, parentEl, parentNode) {
       const V = this.video, doc = document;
@@ -788,7 +790,18 @@
       this._setupPlayer();
     }
     col(c) { if (c == null) return c; const p = this.theme.palette || {}; return Object.prototype.hasOwnProperty.call(p, c) ? p[c] : c; }
-    font(f) { const F = this.theme.fonts || {}; const name = Object.prototype.hasOwnProperty.call(F, f) ? F[f] : f; return (/[,]/.test(name) ? name : '"' + name + '"') + ', "Inter", "DejaVu Sans", sans-serif'; }
+    font(f) {
+      const F = this.theme.fonts || {};
+      const name = Object.prototype.hasOwnProperty.call(F, f) ? F[f] : f;
+      const quoted = /[,]/.test(name) ? name : '"' + name + '"';
+      if (f === 'mono' || /mono|code|consolas|courier|menlo/i.test(name)) {
+        return quoted + ', "JetBrains Mono", "Consolas", "DejaVu Sans Mono", monospace';
+      }
+      if (f === 'serif') {
+        return quoted + ', "Georgia", "DejaVu Serif", serif';
+      }
+      return quoted + ', "Inter", "DejaVu Sans", sans-serif';
+    }
     _fit() {
       const k = Math.min(innerWidth / this.W, innerHeight / this.H);
       this.k = k;
@@ -849,10 +862,12 @@
       const y = o.y === undefined ? this.H * 0.78 : o.y;
       const popEase = o.popEase || (this.theme.motion && (this.theme.motion.focal_pop || this.theme.motion.pop) ? (this.theme.motion.focal_pop || this.theme.motion.pop).ease : 'cubic-bezier(0.34, 1.5, 0.64, 1)');
       chunks.forEach((c, ci) => {
+        const tokens = c.words.map(w => String(w.w || '').trim()).filter(Boolean);
+        if (!tokens.length) return;
         const g = this._make('group', [{ x: this.W / 2, y, name: 'caption' + ci }], this.stage);
         g.windows = [[c.start, c.end]];
         const maxW = o.maxW || this.W * 0.8;
-        const row = this._make('words', [c.words.map(w => w.w).join(' '), {
+        const row = this._make('words', [tokens.join(' '), {
           size, weight: o.weight || 800, font: o.font || 'display', color: o.color || 'fg', align: 'center',
           w: maxW, upper: o.upper, bg: o.bg, pad: o.pad, radius: o.radius,
           textShadow: o.textShadow !== undefined ? o.textShadow : '0 4px 16px rgba(0,0,0,.55)',
@@ -861,20 +876,24 @@
         row.windows = null;
         row.base.x = -maxW / 2;
         row.anchor = [0, 0];
+        let wi = 0;
         c.words.forEach((w, i) => {
-          const n = row.words[i];
+          const subCount = String(w.w || '').trim().split(/\s+/).filter(Boolean).length;
           const next = i + 1 < c.words.length ? c.words[i + 1].t : c.end;
           const span = Math.max(0.02, next - w.t);
           const colorIn = Math.min(0.06, span * 0.4);
-          if (o.active) {
-            this.anim(n, { color: [this.col(o.color || 'fg'), this.col(o.active)] }, { at: w.t, dur: colorIn, ease: 'linear' });
-            this.anim(n, { color: [this.col(o.active), this.col(o.color || 'fg')] }, { at: next, dur: 0.01, ease: 'linear' });
-          }
-          if (o.pop) {
-            const pIn = Math.min(0.10, span * 0.45);
-            const pOut = Math.min(0.10, span * 0.45);
-            this.anim(n, { scale: [1, o.pop] }, { at: w.t, dur: pIn, ease: popEase });
-            this.anim(n, { scale: [o.pop, 1] }, { at: Math.max(next - pOut, w.t + pIn), dur: pOut, ease: 'cubic-bezier(0.5, 1, 0.89, 1)' });
+          for (let k = 0; k < subCount && wi < row.words.length; k++, wi++) {
+            const n = row.words[wi];
+            if (o.active) {
+              this.anim(n, { color: [this.col(o.color || 'fg'), this.col(o.active)] }, { at: w.t, dur: colorIn, ease: 'linear' });
+              this.anim(n, { color: [this.col(o.active), this.col(o.color || 'fg')] }, { at: next, dur: 0.01, ease: 'linear' });
+            }
+            if (o.pop) {
+              const pIn = Math.min(0.10, span * 0.45);
+              const pOut = Math.min(0.10, span * 0.45);
+              this.anim(n, { scale: [1, o.pop] }, { at: w.t, dur: pIn, ease: popEase });
+              this.anim(n, { scale: [o.pop, 1] }, { at: Math.max(next - pOut, w.t + pIn), dur: pOut, ease: 'cubic-bezier(0.5, 1, 0.89, 1)' });
+            }
           }
         });
       });
@@ -889,6 +908,7 @@
       const issues = [], sc = this.k || 1, W = this.W, H = this.H, S = this.safe;
       const stageRect = this.stage.getBoundingClientRect();
       for (const t of ts) {
+        const qt = this.quantizeFps ? Math.floor(t * this.quantizeFps + 1e-6) / this.quantizeFps : t;
         this.seek(t);
         const boxes = [];
         for (const n of this._texts) {
@@ -905,8 +925,8 @@
           let effScale = 1;
           let cur = n;
           while (cur) {
-            const sv = cur.val ? cur.val('scale', t) : 1;
-            const sy = cur.val ? cur.val('sy', t) : 1;
+            const sv = cur.val ? cur.val('scale', qt) : 1;
+            const sy = cur.val ? cur.val('sy', qt) : 1;
             effScale *= (sv === undefined ? 1 : sv) * (sy === undefined ? 1 : sy);
             cur = cur.parentNode;
           }

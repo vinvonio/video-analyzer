@@ -1,8 +1,3 @@
----
-
-### 2. `video-style-blueprint/references/analysis-protocol.md`
-
-```markdown
 # Analysis Protocol: Extracting a Video's Style
 
 Use this protocol during Step 3 of `SKILL.md`. The goal is a style specification precise enough that **any** downstream agent or human creator can recreate the video's look, rhythm, voice, and motion on a new topic without ever seeing the source video again.

@@ -1,8 +1,3 @@
----
-
-### 4. `video-style-blueprint/references/format-playbooks.md`
-
-```markdown
 # Format Playbooks (13 Formats — Format-Adaptive Routing)
 
 After viewing the contact sheets, identify the primary format (and secondary formats for hybrids) and read **only the matching section(s)**.
