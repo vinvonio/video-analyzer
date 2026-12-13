@@ -1,0 +1,9 @@
+# Core Python dependencies for video-style-blueprint and video-recreator
+# System binaries also required on PATH: ffmpeg, ffprobe (4.3+)
+# Optional system binaries: tesseract (for OCR), fontconfig (Linux/macOS font discovery)
+# After installing playwright, install Chromium: playwright install chromium
+
+numpy
+pillow
+opencv-python-headless
+playwright

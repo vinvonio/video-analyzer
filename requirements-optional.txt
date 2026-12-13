@@ -1,0 +1,10 @@
+# Optional Python dependencies (install only if needed)
+
+# Local speech-to-text for `video_evidence.py extract --transcribe`
+faster-whisper
+
+# Alternative speech-to-text backend (heavy PyTorch dependency):
+# openai-whisper
+
+# Route B external math animation framework:
+# manim

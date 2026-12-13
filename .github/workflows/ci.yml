@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Syntax & CLI Smoke Checks (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install system FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Compile-check Python scripts
+        run: |
+          python -m py_compile video-style-blueprint/scripts/*.py video-recreator/scripts/*.py
+
+      - name: Syntax-check JavaScript runtime and templates
+        run: |
+          node --check video-recreator/assets/engine.js
+          node --check video-recreator/assets/recipes.js
+          node --check video-recreator/assets/template/content.js
+          node --check video-recreator/assets/template/style.js
+          node --check video-recreator/assets/template/scenes.js
+
+      - name: Run CLI help and environment checks
+        run: |
+          python video-style-blueprint/scripts/env_check.py --json
+          python video-style-blueprint/scripts/video_evidence.py --help
+          python video-style-blueprint/scripts/measure.py --help
+          python video-recreator/scripts/env_check.py --json
+          python video-recreator/scripts/scaffold.py --help
+          python video-recreator/scripts/render.py --help
+          python video-recreator/scripts/verify.py --help
+          python video-recreator/scripts/audio_curve.py --help
+          python video-recreator/scripts/make_sfx.py /tmp/smoke_sfx pop ding
+
+      - name: Smoke-test scaffold.py
+        run: |
+          python video-recreator/scripts/scaffold.py /tmp/smoke_proj
+          python video-recreator/scripts/scaffold.py /tmp/smoke_proj_alpha --alpha --blank --duration 5 --fps 30 --size 1080x1920
+          node --check /tmp/smoke_proj/style.js
+          node --check /tmp/smoke_proj_alpha/style.js
+          node --check /tmp/smoke_proj_alpha/scenes.js
+          test -f /tmp/smoke_proj/index.html
+          test -f /tmp/smoke_proj/RUN.md
+          test -f /tmp/smoke_sfx/pop.wav
+          test -f /tmp/smoke_sfx/ding.wav

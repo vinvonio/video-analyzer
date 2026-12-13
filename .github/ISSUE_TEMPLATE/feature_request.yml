@@ -1,0 +1,35 @@
+name: Feature Request
+description: Suggest an improvement, new format playbook, recipe, or workflow enhancement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: skill
+    attributes:
+      label: Target Component
+      options:
+        - video-style-blueprint
+        - video-recreator
+        - Both skills / Blueprint schema
+        - Repository / CI / Docs
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What problem does this solve or what capability would it add?
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Proposed Design / Details
+      description: Describe how this should behave (for example, schema additions, CLI flags, recipe APIs, or format routing).
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Alignment Check
+      options:
+        - label: Compatible with universal, tool-agnostic blueprint v1.0.0 rules (zero proprietary engine tokens in blueprints)
+        - label: Compatible with deterministic rendering (`window.__seek(t)`) and FFmpeg 4.3+

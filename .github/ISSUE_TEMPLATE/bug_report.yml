@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a bug in video-style-blueprint or video-recreator
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to report a bug. Please include environment details so we can reproduce the issue.
+  - type: dropdown
+    id: skill
+    attributes:
+      label: Affected Component
+      options:
+        - video-style-blueprint
+        - video-recreator
+        - Documentation / Repo setup
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to Reproduce
+      description: Exact command(s) or blueprint/template configuration used.
+      placeholder: |
+        1. Run `python video-recreator/scripts/render.py ...`
+        2. Observe error...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment Details
+      description: Paste output from `python video-style-blueprint/scripts/env_check.py --json` or `python video-recreator/scripts/env_check.py --json`, plus OS, Python version, and `ffmpeg -version`.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error Output / Logs
+      render: shell

@@ -1,0 +1,23 @@
+# Tooling configuration for video-analyzer (CLI scripts & AI agent skills)
+
+[tool.ruff]
+target-version = "py38"
+line-length = 120
+src = ["video-style-blueprint/scripts", "video-recreator/scripts"]
+exclude = [
+    ".git",
+    ".venv",
+    "__pycache__",
+    "blueprint",
+    "ev_source",
+    "out",
+    "recreation",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501", "E731"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
