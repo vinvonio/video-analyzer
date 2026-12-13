@@ -533,7 +533,7 @@
     }
     stagger(nodes, name, o = {}) {
       const custom = this.theme.motion && this.theme.motion[name];
-      const gap = o.gap !== undefined ? o.gap : (custom && custom.stagger ? custom.stagger : 0.07);
+      const gap = o.gap !== undefined ? o.gap : (custom && custom.stagger !== undefined ? custom.stagger : 0.07);
       nodes.forEach((n, i) => this.preset(n, name, Object.assign({}, o, { at: (o.at || 0) + i * gap })));
       return nodes;
     }
@@ -790,7 +790,18 @@
       this._setupPlayer();
     }
     col(c) { if (c == null) return c; const p = this.theme.palette || {}; return Object.prototype.hasOwnProperty.call(p, c) ? p[c] : c; }
-    font(f) { const F = this.theme.fonts || {}; const name = Object.prototype.hasOwnProperty.call(F, f) ? F[f] : f; return (/[,]/.test(name) ? name : '"' + name + '"') + ', "Inter", "DejaVu Sans", sans-serif'; }
+    font(f) {
+      const F = this.theme.fonts || {};
+      const name = Object.prototype.hasOwnProperty.call(F, f) ? F[f] : f;
+      const quoted = /[,]/.test(name) ? name : '"' + name + '"';
+      if (f === 'mono' || /mono|code|consolas|courier|menlo/i.test(name)) {
+        return quoted + ', "JetBrains Mono", "Consolas", "DejaVu Sans Mono", monospace';
+      }
+      if (f === 'serif') {
+        return quoted + ', "Georgia", "DejaVu Serif", serif';
+      }
+      return quoted + ', "Inter", "DejaVu Sans", sans-serif';
+    }
     _fit() {
       const k = Math.min(innerWidth / this.W, innerHeight / this.H);
       this.k = k;
@@ -851,10 +862,12 @@
       const y = o.y === undefined ? this.H * 0.78 : o.y;
       const popEase = o.popEase || (this.theme.motion && (this.theme.motion.focal_pop || this.theme.motion.pop) ? (this.theme.motion.focal_pop || this.theme.motion.pop).ease : 'cubic-bezier(0.34, 1.5, 0.64, 1)');
       chunks.forEach((c, ci) => {
+        const tokens = c.words.map(w => String(w.w || '').trim()).filter(Boolean);
+        if (!tokens.length) return;
         const g = this._make('group', [{ x: this.W / 2, y, name: 'caption' + ci }], this.stage);
         g.windows = [[c.start, c.end]];
         const maxW = o.maxW || this.W * 0.8;
-        const row = this._make('words', [c.words.map(w => w.w).join(' '), {
+        const row = this._make('words', [tokens.join(' '), {
           size, weight: o.weight || 800, font: o.font || 'display', color: o.color || 'fg', align: 'center',
           w: maxW, upper: o.upper, bg: o.bg, pad: o.pad, radius: o.radius,
           textShadow: o.textShadow !== undefined ? o.textShadow : '0 4px 16px rgba(0,0,0,.55)',
@@ -863,20 +876,24 @@
         row.windows = null;
         row.base.x = -maxW / 2;
         row.anchor = [0, 0];
+        let wi = 0;
         c.words.forEach((w, i) => {
-          const n = row.words[i];
+          const subCount = String(w.w || '').trim().split(/\s+/).filter(Boolean).length;
           const next = i + 1 < c.words.length ? c.words[i + 1].t : c.end;
           const span = Math.max(0.02, next - w.t);
           const colorIn = Math.min(0.06, span * 0.4);
-          if (o.active) {
-            this.anim(n, { color: [this.col(o.color || 'fg'), this.col(o.active)] }, { at: w.t, dur: colorIn, ease: 'linear' });
-            this.anim(n, { color: [this.col(o.active), this.col(o.color || 'fg')] }, { at: next, dur: 0.01, ease: 'linear' });
-          }
-          if (o.pop) {
-            const pIn = Math.min(0.10, span * 0.45);
-            const pOut = Math.min(0.10, span * 0.45);
-            this.anim(n, { scale: [1, o.pop] }, { at: w.t, dur: pIn, ease: popEase });
-            this.anim(n, { scale: [o.pop, 1] }, { at: Math.max(next - pOut, w.t + pIn), dur: pOut, ease: 'cubic-bezier(0.5, 1, 0.89, 1)' });
+          for (let k = 0; k < subCount && wi < row.words.length; k++, wi++) {
+            const n = row.words[wi];
+            if (o.active) {
+              this.anim(n, { color: [this.col(o.color || 'fg'), this.col(o.active)] }, { at: w.t, dur: colorIn, ease: 'linear' });
+              this.anim(n, { color: [this.col(o.active), this.col(o.color || 'fg')] }, { at: next, dur: 0.01, ease: 'linear' });
+            }
+            if (o.pop) {
+              const pIn = Math.min(0.10, span * 0.45);
+              const pOut = Math.min(0.10, span * 0.45);
+              this.anim(n, { scale: [1, o.pop] }, { at: w.t, dur: pIn, ease: popEase });
+              this.anim(n, { scale: [o.pop, 1] }, { at: Math.max(next - pOut, w.t + pIn), dur: pOut, ease: 'cubic-bezier(0.5, 1, 0.89, 1)' });
+            }
           }
         });
       });

@@ -237,7 +237,7 @@ def _stream_frames(pg: Page, cmd: list, f0: int, f1: int, fps: int, fmt: str, la
                 rem = el / (i + 1) * (n - i - 1)
                 print(f"  {label}frame {i + 1}/{n}  {el:.0f}s elapsed, ~{rem:.0f}s left", file=sys.stderr, flush=True)
         ff.stdin.close()
-    except BrokenPipeError:
+    except (BrokenPipeError, OSError):
         pass
     err = ff.stderr.read().decode(errors="replace")
     ff.wait()
@@ -505,6 +505,8 @@ def cmd_stills(pg: Page, a) -> int:
         p = outdir / f"still_{t:07.2f}.png"
         p.write_bytes(pg.shot("png"))
         files.append((p, t))
+    if not files:
+        die("no valid timestamps in --stills")
     print("\n".join(str(p) for p, _ in files))
     try:
         from PIL import Image, ImageDraw
@@ -637,13 +639,17 @@ def run_parallel(a, project: Path, project_dir: Path, scale: float, size) -> int
     f0, f1 = int(round(r0 * fps)), int(round(r1 * fps))
     if f1 <= f0:
         die("empty frame range")
-    n = a.workers
+    n = min(a.workers, f1 - f0)
     edges = [f0 + round(i * (f1 - f0) / n) for i in range(n + 1)]
     work = Path(tempfile.mkdtemp(prefix="render_par_"))
     try:
         procs = []
+        seg_files = []
         for i in range(n):
+            if edges[i] >= edges[i + 1]:
+                continue
             seg = work / f"seg{i:02d}.mp4"
+            seg_files.append(seg)
             cmd = [
                 sys.executable, str(Path(__file__).resolve()), str(project),
                 "--fps", str(fps), "-o", str(seg), "--_chunk", f"{edges[i]}:{edges[i + 1]}",
@@ -661,8 +667,8 @@ def run_parallel(a, project: Path, project_dir: Path, scale: float, size) -> int
             die("a parallel render worker failed")
         lst = work / "list.txt"
         lines = []
-        for i in range(n):
-            safe_p = str((work / f"seg{i:02d}.mp4").resolve()).replace("'", "'\\''")
+        for seg in seg_files:
+            safe_p = str(seg.resolve()).replace("'", "'\\''")
             lines.append(f"file '{safe_p}'\n")
         lst.write_text("".join(lines), encoding="utf-8")
         vid = work / "video.mp4"

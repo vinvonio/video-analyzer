@@ -12,6 +12,7 @@ import importlib
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -70,6 +71,23 @@ def detect_fonts() -> list:
         return sorted(fonts)
     # Cross-platform fallback when fontconfig is absent (Windows / macOS)
     sys_name = platform.system()
+    if sys_name == "Windows":
+        try:
+            import winreg
+            for root_key in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                try:
+                    with winreg.OpenKey(root_key, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts") as key:
+                        for i in range(winreg.QueryInfoKey(key)[1]):
+                            fam = winreg.EnumValue(key, i)[0].split("(")[0].strip()
+                            fam = re.sub(r"\s+(Regular|Bold Italic|Bold|Italic|Medium|SemiBold|Light)$", "", fam, flags=re.I).strip()
+                            if fam:
+                                fonts.add(fam)
+                except OSError:
+                    pass
+        except ImportError:
+            pass
+        if fonts:
+            return sorted(fonts)
     dirs = []
     if sys_name == "Darwin":
         dirs = [Path("/System/Library/Fonts"), Path("/Library/Fonts"), Path.home() / "Library/Fonts"]

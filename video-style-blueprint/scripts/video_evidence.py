@@ -421,7 +421,8 @@ def parse_subs(path) -> list:
         m = re.search(r"((?:\d+:)?\d+:\d+[,.]\d+)\s*-->\s*((?:\d+:)?\d+:\d+[,.]\d+)", block)
         if not m:
             continue
-        body = block[m.end():]
+        rest = block[m.end():]
+        body = rest.split("\n", 1)[1] if "\n" in rest else ""
         lines = [re.sub(r"<[^>]+>", "", l).strip() for l in body.split("\n") if l.strip()]
         text = " ".join(lines)
         if text and (not segs or segs[-1]["text"] != text):

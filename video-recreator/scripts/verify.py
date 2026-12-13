@@ -219,7 +219,9 @@ def measure_wpm_from_subs(sub_path: Path) -> float:
         m = re.search(r"((?:\d+:)?\d+:\d+[,.]\d+)\s*-->\s*((?:\d+:)?\d+:\d+[,.]\d+)", block)
         if not m:
             continue
-        body = " ".join(re.sub(r"<[^>]+>", "", l).strip() for l in block[m.end():].split("\n") if l.strip())
+        rest = block[m.end():]
+        cue_body = rest.split("\n", 1)[1] if "\n" in rest else ""
+        body = " ".join(re.sub(r"<[^>]+>", "", l).strip() for l in cue_body.split("\n") if l.strip())
         if body:
             words += len(body.split())
             speaking += max(0.0, ts(m.group(2)) - ts(m.group(1)))
@@ -382,8 +384,12 @@ def main() -> int:
             sub_p = Path(a.subs)
             if sub_p.exists():
                 wpm = measure_wpm_from_subs(sub_p)
-                grade("speech pace (WPM)", T["wpm_while_speaking"], wpm, 0.15, 0.30,
-                      "re-time narration script / voice pacing", mode="ratio")
+                if wpm is not None:
+                    grade("speech pace (WPM)", T["wpm_while_speaking"], wpm, 0.15, 0.30,
+                          "re-time narration script / voice pacing", mode="ratio")
+                else:
+                    add("speech pace (WPM)", "SKIP", str(T["wpm_while_speaking"]), "empty subs",
+                        f"no subtitle cues found in {sub_p}")
             else:
                 add("speech pace (WPM)", "WARN", str(T["wpm_while_speaking"]), "missing --subs file",
                     f"subtitle file not found: {sub_p}")
