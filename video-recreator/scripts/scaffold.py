@@ -60,8 +60,9 @@ def installed_fonts() -> set:
     fonts = set()
     if shutil.which("fc-list"):
         try:
-            o = subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True, timeout=15).stdout
-            fonts = {f.strip() for ln in o.splitlines() for f in ln.split(",") if f.strip()}
+            r = subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True, timeout=15)
+            if r.returncode == 0:
+                fonts = {f.strip() for ln in r.stdout.splitlines() for f in ln.split(",") if f.strip()}
         except Exception:
             pass
     if fonts:
@@ -118,7 +119,8 @@ def resolve_font_candidates(candidates: list, have: set, category: str = "", rol
     is_mono = role == "mono" or "mono" in category.lower()
     if candidates and shutil.which("fc-match") and not is_mono:
         try:
-            m = subprocess.run(["fc-match", "-f", "%{family}", candidates[0]], capture_output=True, text=True, timeout=5).stdout.split(",")[0].strip()
+            r = subprocess.run(["fc-match", "-f", "%{family}", candidates[0]], capture_output=True, text=True, timeout=5)
+            m = r.stdout.split(",")[0].strip() if r.returncode == 0 else ""
             if m and m in have:
                 return m, f"candidates {candidates} not installed -> fc-match '{m}'"
         except Exception:

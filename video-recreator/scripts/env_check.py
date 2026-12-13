@@ -62,11 +62,12 @@ def has_network() -> bool:
 def detect_fonts() -> list:
     fonts = set()
     if shutil.which("fc-list"):
-        _, o, _ = run(["fc-list", ":", "family"])
-        for ln in o.splitlines():
-            for f in ln.split(","):
-                if f.strip():
-                    fonts.add(f.strip())
+        rc, o, _ = run(["fc-list", ":", "family"])
+        if rc == 0:
+            for ln in o.splitlines():
+                for f in ln.split(","):
+                    if f.strip():
+                        fonts.add(f.strip())
     if fonts:
         return sorted(fonts)
     # Cross-platform fallback when fontconfig is absent (Windows / macOS)
