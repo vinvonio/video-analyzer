@@ -470,7 +470,15 @@ def _universal_curve_obj(name: str, dur_s: float) -> dict:
         wn = Ts / max(dur_s, 0.08)
         stiffness = round(wn * wn, 1)
         damping = round(2.0 * zeta * wn, 2)
-        approx_y1 = round(min(2.2, 1.0 + os_f * 4.2), 2)
+        lo, hi = 1.0, 2.5
+        for _ in range(40):
+            mid = 0.5 * (lo + hi)
+            os_mid = (4.0 * (mid - 1.0) ** 3) / ((3.0 * mid - 2.0) ** 2)
+            if os_mid < os_f:
+                lo = mid
+            else:
+                hi = mid
+        approx_y1 = round(0.5 * (lo + hi), 2)
         return {
             "type": "spring",
             "stiffness": stiffness,
@@ -640,7 +648,7 @@ def cmd_ease(a):
         "fade" if "fade" in curves else next(iter(curves)),
     )
     print(f"{len(fr)} frames at {fps:g} fps from {a.start}s ({1000 / fps:.0f} ms/frame).\n")
-    report = {"selected_mode": pref, "fps": fps, "start_window_s": float(a.start), "modes": {}}
+    report = {"selected_mode": pref, "status": "fallback_required", "recommended_tag": "O", "fps": fps, "start_window_s": float(a.start), "modes": {}}
 
     for mode in [pref] + [m for m in curves if m != pref]:
         p = curves[mode][0]

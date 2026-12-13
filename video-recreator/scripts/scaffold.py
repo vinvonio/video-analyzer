@@ -14,6 +14,7 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
@@ -48,6 +49,10 @@ FRAME_FEEL_FPS = {
     "on_threes_8fps": 8,
     "stop_motion": 10,
 }
+
+
+def _num(val, default: float) -> float:
+    return float(default if val is None else val)
 
 
 def installed_fonts() -> set:
@@ -116,14 +121,14 @@ def build_style_from_blueprint(bp: dict, alpha: bool, duration_override=None, fp
     h = int(canvas_bp.get("height") or 1080)
     if size_override:
         w, h = size_override
-    fps = int(round(fps_override or canvas_bp.get("fps") or 30))
-    dur = float(duration_override or (bp.get("source_summary") or {}).get("duration_s") or 15.0)
+    fps = int(round(_num(fps_override if fps_override is not None else canvas_bp.get("fps"), 30.0)))
+    dur = _num(duration_override if duration_override is not None else (bp.get("source_summary") or {}).get("duration_s"), 15.0)
     safe_pct = canvas_bp.get("safe_area_pct") or {"left": 5.0, "right": 5.0, "top": 6.0, "bottom": 8.0}
     safe = {
-        "l": round(float(safe_pct.get("left", 5.0)) / 100.0, 4),
-        "r": round(float(safe_pct.get("right", 5.0)) / 100.0, 4),
-        "t": round(float(safe_pct.get("top", 6.0)) / 100.0, 4),
-        "b": round(float(safe_pct.get("bottom", 8.0)) / 100.0, 4),
+        "l": round(_num(safe_pct.get("left"), 5.0) / 100.0, 4),
+        "r": round(_num(safe_pct.get("right"), 5.0) / 100.0, 4),
+        "t": round(_num(safe_pct.get("top"), 6.0) / 100.0, 4),
+        "b": round(_num(safe_pct.get("bottom"), 8.0) / 100.0, 4),
     }
 
     motion_bp = bp.get("motion") or {}
@@ -155,7 +160,7 @@ def build_style_from_blueprint(bp: dict, alpha: bool, duration_override=None, fp
         cands = spec.get("font_candidates") or ([spec["font_family"]] if spec.get("font_family") else [])
         requested_fonts[role] = cands
         if role in ("display", "body", "mono", "caption"):
-            got, note = resolve_font_candidates(cands, have, spec.get("fallback_category", ""), role)
+            got, note = resolve_font_candidates(cands, have, spec.get("fallback_category") or "", role)
             fonts[role] = got
             if note != "installed":
                 notes.append(f"font {role}: {note}")
@@ -169,15 +174,15 @@ def build_style_from_blueprint(bp: dict, alpha: bool, duration_override=None, fp
         if not isinstance(pspec, dict):
             continue
         entry = {
-            "dur": float(pspec.get("duration_s", 0.4)),
-            "delay": float(pspec.get("delay_s", 0.0)),
-            "stagger": float(pspec.get("stagger_s", 0.0)),
+            "dur": _num(pspec.get("duration_s"), 0.4),
+            "delay": _num(pspec.get("delay_s"), 0.0),
+            "stagger": _num(pspec.get("stagger_s"), 0.0),
             "ease": pspec.get("curve") or {"type": "cubic-bezier", "bezier": [0.22, 1.0, 0.36, 1.0]},
             "properties": pspec.get("properties") or [],
         }
         travel = pspec.get("travel_pct") or {}
         if travel:
-            entry["travelPct"] = {"x": float(travel.get("x", 0.0)), "y": float(travel.get("y", 0.0))}
+            entry["travelPct"] = {"x": _num(travel.get("x"), 0.0), "y": _num(travel.get("y"), 0.0)}
             dist_mag = max(abs(entry["travelPct"]["x"]), abs(entry["travelPct"]["y"])) / 100.0
             if dist_mag > 0:
                 entry["dist"] = round(dist_mag, 4)
@@ -185,23 +190,31 @@ def build_style_from_blueprint(bp: dict, alpha: bool, duration_override=None, fp
             entry["from"] = float(pspec["scale_from"])
         motion_presets[pname] = entry
 
+    # Semantic aliases so template/recipes inherit schema presets without hardcoding names
+    if "focal_pop" in motion_presets and "pop" not in motion_presets:
+        motion_presets["pop"] = dict(motion_presets["focal_pop"])
+    if "headline_enter" in motion_presets and "riseIn" not in motion_presets:
+        motion_presets["riseIn"] = dict(motion_presets["headline_enter"])
+
     tr_bp = motion_bp.get("scene_transitions") or {}
+    tr_type = TRANSITION_MAP.get(tr_bp.get("primary") or "fade", "fade")
     scene_transition = {
-        "type": TRANSITION_MAP.get(tr_bp.get("primary", "fade"), "fade"),
-        "dur": float(tr_bp.get("duration_s", 0.3)),
+        "type": tr_type,
+        "dur": 0.0 if tr_type == "cut" and tr_bp.get("duration_s") is None else _num(tr_bp.get("duration_s"), 0.3),
         "ease": tr_bp.get("curve") or {"type": "cubic-bezier", "bezier": [0.4, 0.0, 0.2, 1.0]},
     }
 
     audio_bp = bp.get("audio") or {}
+    music_bp = audio_bp.get("music") or {}
     audio_cfg = {
         "hasAudio": bool(audio_bp.get("has_audio", True)),
         "targetLufs": audio_bp.get("integrated_lufs"),
-        "musicGainDb": (audio_bp.get("music") or {}).get("relative_level_db_under_voice", -18),
-        "duck": bool((audio_bp.get("music") or {}).get("ducking", True)),
+        "musicGainDb": _num(music_bp.get("relative_level_db_under_voice"), -18.0),
+        "duck": bool(True if music_bp.get("ducking") is None else music_bp.get("ducking")),
     }
 
     style = {
-        "schemaVersion": bp.get("schema_version", "1.0.0"),
+        "schemaVersion": bp.get("schema_version") or "1.0.0",
         "canvas": {
             "width": w,
             "height": h,
@@ -237,6 +250,14 @@ def main() -> int:
     ap.add_argument("--size", help="Override canvas WxH (e.g. 1080x1920)")
     a = ap.parse_args()
 
+    size_override = None
+    if a.size:
+        parts = a.size.lower().split("x")
+        if len(parts) != 2 or not all(p.isdigit() and int(p) > 0 for p in parts):
+            print(f"ERROR: invalid --size '{a.size}', expected WxH (e.g. 1920x1080)", file=sys.stderr)
+            return 1
+        size_override = (int(parts[0]), int(parts[1]))
+
     out = Path(a.outdir)
     out.mkdir(parents=True, exist_ok=True)
     (out / "assets").mkdir(exist_ok=True)
@@ -246,7 +267,6 @@ def main() -> int:
     shutil.copy(ASSETS / "engine.js", out / "engine.js")
     shutil.copy(ASSETS / "recipes.js", out / "recipes.js")
 
-    size_override = tuple(int(x) for x in a.size.lower().split("x")) if a.size else None
     bp = json.loads(Path(a.blueprint).read_text(encoding="utf-8")) if a.blueprint else {}
     style, notes = build_style_from_blueprint(
         bp, alpha=a.alpha, duration_override=a.duration, fps_override=a.fps, size_override=size_override
@@ -274,7 +294,7 @@ def main() -> int:
             "    x: W / 2, y: H / 2, anchor: 'c', align: 'center',\n"
             "    size: sz('title'), weight: 800, font: 'display', name: 'headline'\n"
             "  });\n"
-            "  S.preset(t, 'pop', { at: 0.2 });\n"
+            "  S.preset(t, (T.motion && T.motion.focal_pop) ? 'focal_pop' : 'pop', { at: 0.2 });\n"
             "});\n",
             encoding="utf-8",
         )

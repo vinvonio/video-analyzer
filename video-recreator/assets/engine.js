@@ -69,7 +69,7 @@
   }
 
   function springFromOvershoot(os) {
-    if (os <= 0.0005) return p => 1 - Math.pow(1 - p, 4);
+    if (os <= 0.0005) return p => 1 - Math.pow(1 - clamp(p), 4);
     const L = Math.log(os);
     const z = -L / Math.sqrt(Math.PI * Math.PI + L * L);
     const wd = Math.sqrt(1 - z * z);
@@ -119,8 +119,10 @@
 
   function makeBounce(bounces = 4, bounciness = 0.75) {
     const nB = Math.max(1, Math.round(bounces));
-    if (nB === 4 && Math.abs(bounciness - 0.75) < 0.02) {
+    const b = clamp(bounciness, 0, 1);
+    if (nB === 4 && Math.abs(b - 0.75) < 1e-6) {
       return p => {
+        p = clamp(p);
         const n = 7.5625, d = 2.75;
         if (p < 1 / d) return n * p * p;
         if (p < 2 / d) return n * (p -= 1.5 / d) * p + 0.75;
@@ -128,11 +130,11 @@
         return n * (p -= 2.625 / d) * p + 0.984375;
       };
     }
-    // Parameterized gravity bounce: initial drop + (nB - 1) decaying parabolic rebounds
-    const r = clamp(Math.sqrt(Math.max(0.05, Math.min(0.95, 1 - bounciness))), 0.15, 0.85);
+    // Monotone restitution mapping through (0 -> 0.15, 0.75 -> 0.50 [Penner], 1.0 -> 0.85)
+    const r = b <= 0.75 ? (0.15 + (0.35 / 0.75) * b) : (0.50 + 1.4 * (b - 0.75));
     const widths = [1];
     for (let i = 1; i < nB; i++) widths.push(2 * Math.pow(r, i));
-    const total = widths.reduce((a, b) => a + b, 0);
+    const total = widths.reduce((a, b_) => a + b_, 0);
     const segs = [];
     let cur = 0;
     for (let i = 0; i < nB; i++) {
@@ -209,7 +211,7 @@
         if (spec.stiffness != null && spec.damping != null) {
           return springFromPhysics(spec.stiffness, spec.damping, spec.mass || 1.0, spec.settling_s || null);
         }
-        return springFromOvershoot((spec.overshoot_pct || 10) / 100);
+        return springFromOvershoot((spec.overshoot_pct != null ? spec.overshoot_pct : 10) / 100);
       }
       if (t === 'steps') {
         return stepsEase(spec.count || 4, spec.jump_term || 'end');
@@ -485,7 +487,7 @@
       const custom = this.theme.motion && this.theme.motion[name];
       if (!DEFAULT_MOTION[name] && !custom) throw new Error('Unknown motion preset "' + name + '"');
       const M = Object.assign({}, DEFAULT_MOTION[name] || {}, custom || {}, o);
-      const a = { at: M.at || 0, delay: M.delay || 0, dur: M.dur, ease: M.ease || M.curve };
+      const a = { at: M.at || 0, delay: M.delay || 0, dur: M.dur, ease: o.ease || o.curve || M.ease || M.curve };
       const b = node.base;
       const dW = (M.dist || 0) * this.W, dH = (M.dist || 0) * this.H;
       switch (name) {
@@ -536,7 +538,7 @@
       return nodes;
     }
     on(fn) { this.video._frameHooks.push(t => { const l = t - this.t0; if (l >= -1e-9) fn(l, t); }); }
-    sfx(name, at, gain) { this.video.sfx(name, this.t0 + at, gain); }
+    sfx(name, at = 0, gain) { this.video.sfx(name, this.t0 + at, gain); }
 
     _make(kind, args, parentEl, parentNode) {
       const V = this.video, doc = document;
@@ -889,6 +891,7 @@
       const issues = [], sc = this.k || 1, W = this.W, H = this.H, S = this.safe;
       const stageRect = this.stage.getBoundingClientRect();
       for (const t of ts) {
+        const qt = this.quantizeFps ? Math.floor(t * this.quantizeFps + 1e-6) / this.quantizeFps : t;
         this.seek(t);
         const boxes = [];
         for (const n of this._texts) {
@@ -905,8 +908,8 @@
           let effScale = 1;
           let cur = n;
           while (cur) {
-            const sv = cur.val ? cur.val('scale', t) : 1;
-            const sy = cur.val ? cur.val('sy', t) : 1;
+            const sv = cur.val ? cur.val('scale', qt) : 1;
+            const sy = cur.val ? cur.val('sy', qt) : 1;
             effScale *= (sv === undefined ? 1 : sv) * (sy === undefined ? 1 : sy);
             cur = cur.parentNode;
           }

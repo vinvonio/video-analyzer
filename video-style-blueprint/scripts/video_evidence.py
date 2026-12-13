@@ -86,8 +86,8 @@ def probe(video) -> dict:
     rot = 0
     for sd in v.get("side_data_list", []):
         if "rotation" in sd:
-            rot = int(sd["rotation"])
-    rot = abs(rot or int(v.get("tags", {}).get("rotate", 0))) % 360
+            rot = int(round(float(sd["rotation"])))
+    rot = abs(rot or int(round(float(v.get("tags", {}).get("rotate") or 0)))) % 360
     if rot in (90, 270):
         w, h = h, w
     fmt = j.get("format", {})
@@ -179,6 +179,7 @@ def shot_stats(cuts: list, dur: float) -> dict:
 # ----------------------------------------------------------------- frames & sheets
 def grab(video, t: float, out, width: int = 768, crop=None) -> bool:
     # format=rgb24 before encoding preserves BT.709 HD colors accurately
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
     vf = (f"crop={crop}," if crop else "") + f"scale=w='min(iw,{width})':h=-2,format=rgb24"
     sh(["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0.0, t):.3f}", "-i", str(video),
         "-frames:v", "1", "-vf", vf, "-q:v", "3", str(out)])
